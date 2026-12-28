@@ -113,7 +113,7 @@ async def fetch_sources(client: httpx.AsyncClient) -> tuple[list[dict[str, Any]]
                 health.append({"source": "Internshala", "status": "failed", "count": len(collected), "detail": type(e).__name__})
         tasks.append(internshala_search())
     else:
-        health.append({"source": "Internshala", "status": "not_configured", "count": 0, "detail": "set APISH_API_KEY; API.SH currently advertises 1,000 free credits/month"})
+        health.append({"source": "Internshala", "status": "required_but_blocked", "count": 0, "detail": "Internshala is a required source; configure APISH_API_KEY (API.SH currently advertises 1,000 free credits/month)"})
 
     # Startup Jobs API can return richer records; RSS is used without credentials.
     sj_key = os.getenv("STARTUP_JOBS_API_KEY")
