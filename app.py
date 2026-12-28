@@ -95,6 +95,26 @@ async def fetch_sources(client: httpx.AsyncClient) -> tuple[list[dict[str, Any]]
         rss_source("Startup Jobs", "https://startup.jobs/feeds/jobs?workplace=remote"),
     ]
 
+    # Internshala has no public official listings API. API.SH offers a
+    # third-party search API with a free monthly credit allowance.
+    apish_key = os.getenv("APISH_API_KEY")
+    if apish_key:
+        async def internshala_search():
+            collected = []
+            try:
+                for job_type in ("jobs", "internships"):
+                    r = await client.get("https://api.api.sh/internshala/v1/search", headers={"x-api-key": apish_key}, params={"query": "remote", "type": job_type, "work_from_home": "true", "page": 1}, timeout=25)
+                    r.raise_for_status()
+                    rows = r.json().get("results", [])
+                    collected.extend(normalize({"title": x.get("title"), "company": x.get("company"), "url": x.get("url"), "date": x.get("posted"), "location": x.get("location_text", "Work from home"), "description": x.get("snippet", "") + " " + text_value(x.get("skills")), "remote": True}, "Internshala") for x in rows if isinstance(x, dict))
+                jobs.extend(collected)
+                health.append({"source": "Internshala", "status": "ok", "count": len(collected), "detail": "API.SH public-data connector; 2 calls per run, free allowance is limited"})
+            except Exception as e:
+                health.append({"source": "Internshala", "status": "failed", "count": len(collected), "detail": type(e).__name__})
+        tasks.append(internshala_search())
+    else:
+        health.append({"source": "Internshala", "status": "not_configured", "count": 0, "detail": "set APISH_API_KEY; API.SH currently advertises 1,000 free credits/month"})
+
     # Startup Jobs API can return richer records; RSS is used without credentials.
     sj_key = os.getenv("STARTUP_JOBS_API_KEY")
     if sj_key:
