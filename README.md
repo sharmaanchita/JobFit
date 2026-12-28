@@ -18,7 +18,7 @@ Open http://localhost:8000. Configure SMTP in `.env` to send results. The report
 
 ## Sources and coverage
 
-JobFit queries public feeds from Arbeitnow, RemoteOK, Remotive, and the YC Work at a Startup public jobs endpoint. These provide useful global/remote coverage. Other sites named in the request (LinkedIn, Indeed, Naukri, Internshala) restrict automated access or require approved APIs and credentials. Add only documented, authorized integrations; scraping can be incomplete, violate terms, and return stale postings. No aggregator can promise every posting worldwide. Each result includes its source, posted date when supplied, and direct application URL when available; the app filters to postings dated today in UTC, remote roles, and visa sponsorship roles.
+JobFit queries public feeds from Arbeitnow, RemoteOK, Remotive, and YC Work at a Startup. Add Google Programmable Search Engine credentials (`GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID`) to include general Google web results; Google has no public Google for Jobs results API, so these results are discovery links and need manual date/eligibility verification. LinkedIn's official job APIs are restricted partner integrations; Indeed's old public job-search API is deprecated. Naukri and Internshala do not expose documented public job-search APIs for this use. These boards can be searched via links shown by the app, but automated collection requires their authorization or a licensed provider. Do not use session-cookie scraping or bypass access controls. No aggregator can promise every posting worldwide. Each collected result includes source, date when supplied, and application URL when available; broad web results will be labeled unverified.
 
 ## Privacy and security
 

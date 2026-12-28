@@ -40,7 +40,26 @@ async def fetch_sources(client: httpx.AsyncClient) -> list[dict[str, Any]]:
 
     configs = [("https://www.arbeitnow.com/api/job-board-api", "Arbeitnow"), ("https://remotive.com/api/remote-jobs", "Remotive"), ("https://remoteok.com/api", "RemoteOK"), ("https://www.workatastartup.com/api/job_listings", "YC Work at a Startup")]
     results = await asyncio.gather(*(get(url, src, lambda x, s=src: standard(x, s)) for url, src in configs))
-    return [job for group in results for job in group]
+    jobs = [job for group in results for job in group]
+    # Google CSE is a general web index, not a Google for Jobs API. Preserve
+    # results as discovery leads and never imply their date/remote claims were verified.
+    key, cx = os.getenv("GOOGLE_CSE_API_KEY"), os.getenv("GOOGLE_CSE_ID")
+    if key and cx:
+        terms = ["remote jobs posted today", "visa sponsorship jobs posted today"]
+        site_queries = [f'site:{domain} {q}' for domain in ("linkedin.com/jobs", "indeed.com/viewjob", "naukri.com/job-listings", "internshala.com/jobs", "workatastartup.com") for q in terms]
+        async def google_search(q):
+            try:
+                r = await client.get("https://www.googleapis.com/customsearch/v1", params={"key": key, "cx": cx, "q": q, "dateRestrict": "d1", "num": 10}, timeout=15)
+                r.raise_for_status()
+                return r.json().get("items", [])
+            except Exception:
+                return []
+        results = await asyncio.gather(*(google_search(q) for q in site_queries))
+        for group in results:
+            for item in group:
+                link = item.get("link", "")
+                jobs.append({"company": "Verify on listing", "title": item.get("title", "Job listing"), "url": link, "date": "", "location": "Unverified", "description": item.get("snippet", ""), "source": "Google web discovery", "remote": False, "visa": False, "unverified": True})
+    return jobs
 
 
 async def analyze_resume(text: str) -> dict[str, Any]:
@@ -81,11 +100,14 @@ async def match(resume: UploadFile = File(...)):
     for j in jobs:
         blob = (j["title"] + " " + j["description"] + " " + j["location"]).lower()
         match_score = sum(1 for term in terms if term and term in blob)
-        if j["date"][:10] == today and (j["remote"] or j["visa"]) and match_score:
+        if j.get("unverified") and match_score:
+            j["score"] = match_score
+            selected.append(j)
+        elif j["date"][:10] == today and (j["remote"] or j["visa"]) and match_score:
             j["score"] = match_score
             selected.append(j)
     selected.sort(key=lambda x: x["score"], reverse=True)
-    report = f"JobFit matches for {today} (UTC)\nCandidate roles: {', '.join(profile.get('target_roles', []))}\n\n" + "\n".join(f"{x['company']} — {x['title']} ({x['source']}, {x['date']})\n{x['url']}\n" for x in selected)
+    report = f"JobFit matches for {today} (UTC)\nCandidate roles: {', '.join(profile.get('target_roles', []))}\nGoogle discovery leads require manual freshness/eligibility verification.\n\n" + "\n".join(f"{x['company']} — {x['title']} ({x['source']}, {x['date'] or 'date unverified'})\n{x['url']}\n" for x in selected)
     if all(os.getenv(k) for k in ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM"]):
         msg = EmailMessage(); msg["Subject"] = f"JobFit: {len(selected)} matches for {today}"; msg["From"] = os.environ["SMTP_FROM"]; msg["To"] = email; msg.set_content(report)
         try:
@@ -95,5 +117,5 @@ async def match(resume: UploadFile = File(...)):
             raise HTTPException(502, f"Could not send email: {e}")
     else:
         raise HTTPException(503, "Search completed but SMTP is not configured; add SMTP settings to .env to receive email.")
-    html = f"<h2>{len(selected)} matches found for {today} (UTC)</h2><p>Email sent to {email}. Sources checked: Arbeitnow, Remotive, RemoteOK, YC Work at a Startup.</p>" + "".join(f"<article><h3>{j['title']} · {j['company']}</h3><p>{j['source']} · {j['date']} · {j['location']} · match signals: {j['score']}</p><a href='{j['url']}' target='_blank' rel='noopener'>Open application</a></article>" for j in selected)
+    html = f"<h2>{len(selected)} matches and discovery leads found for {today} (UTC)</h2><p>Email sent to {email}. Public feeds: Arbeitnow, Remotive, RemoteOK, YC Work at a Startup. Google results are unverified discovery leads.</p>" + "".join(f"<article><h3>{j['title']} · {j['company']}</h3><p>{j['source']} · {j['date'] or 'date unverified'} · {j['location']} · match signals: {j['score']}</p><a href='{j['url']}' target='_blank' rel='noopener'>Open listing</a></article>" for j in selected)
     return {"html": html}
