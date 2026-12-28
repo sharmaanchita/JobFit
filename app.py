@@ -19,7 +19,9 @@ from pypdf import PdfReader
 
 load_dotenv()
 app = FastAPI(title="JobFit", description="Private resume-to-job matching")
-MAX_PDF_BYTES = 12 * 1024 * 1024
+# Vercel Functions' standard request-body ceiling is 4.5 MB; leave room for
+# multipart boundaries and headers.
+MAX_PDF_BYTES = 4 * 1024 * 1024
 
 PAGE = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>JobFit</title><style>body{font:16px system-ui;max-width:900px;margin:6vh auto;padding:0 22px;color:#172033}h1{font-size:2.5rem}form,article{padding:22px;border:1px solid #d9deea;border-radius:14px;margin:14px 0}button{background:#315bea;color:white;border:0;border-radius:8px;padding:12px 18px;font:inherit;cursor:pointer}input{margin:16px 0}small,.muted{color:#596579}#out{margin-top:24px}a{color:#315bea}.sources{font-size:.9rem}</style></head><body><h1>JobFit</h1><p>Upload a resume PDF to find relevant remote and visa-sponsored roles in today’s listings.</p><form id=f><input type=file name=resume accept='application/pdf' required><br><button>Analyze resume and search</button><p><small>The PDF is processed in memory and discarded after this request.</small></p></form><section id=out></section><script>f.onsubmit=async e=>{e.preventDefault();out.textContent='Analyzing resume and searching all configured sources…';try{let r=await fetch('/api/match',{method:'POST',body:new FormData(f)});let d=await r.json();if(!r.ok)throw Error(d.detail||'Request failed');out.innerHTML=d.html}catch(x){out.textContent=x.message}}</script></body></html>"""
 
@@ -153,7 +155,20 @@ async def fetch_sources(client: httpx.AsyncClient) -> tuple[list[dict[str, Any]]
 
 
 async def analyze_resume(text: str) -> dict[str, Any]:
-    prompt = "Extract candidate details and job search criteria from resume text. Return JSON with email, region, skills (array), experience_summary, target_roles (array), seniority, and search_terms (array). Never invent facts. Resume:\n" + text[:24000]
+    prompt = "Extract candidate details and job search criteria from resume text. Return JSON with email, region, skills (array), experience_summary, target_roles (array), seniority, and search_terms (array). Never invent facts. Resume:\n" + text[:18000]
+    hosted_key = os.getenv("OPENROUTER_API_KEY")
+    if hosted_key:
+        model = os.getenv("OPENROUTER_MODEL", "qwen/qwen3-4b:free")
+        schema = {"type": "object", "properties": {"email": {"type": "string"}, "region": {"type": "string"}, "skills": {"type": "array", "items": {"type": "string"}}, "experience_summary": {"type": "string"}, "target_roles": {"type": "array", "items": {"type": "string"}}, "seniority": {"type": "string"}, "search_terms": {"type": "array", "items": {"type": "string"}}}, "required": ["email", "region", "skills", "experience_summary", "target_roles", "seniority", "search_terms"], "additionalProperties": False}
+        async with httpx.AsyncClient() as c:
+            try:
+                r = await c.post("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": f"Bearer {hosted_key}", "Content-Type": "application/json", "HTTP-Referer": os.getenv("APP_URL", "https://jobfit.vercel.app"), "X-Title": "JobFit"}, json={"model": model, "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_schema", "json_schema": {"name": "resume_profile", "strict": True, "schema": schema}}, "max_tokens": 1200}, timeout=90)
+                r.raise_for_status()
+                return json.loads(r.json()["choices"][0]["message"]["content"])
+            except Exception as e:
+                raise HTTPException(503, f"Hosted model request failed ({type(e).__name__}); check OPENROUTER_MODEL and quota.")
+    if os.getenv("VERCEL"):
+        raise HTTPException(503, "Set OPENROUTER_API_KEY and OPENROUTER_MODEL in Vercel project environment variables.")
     url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/") + "/api/generate"
     async with httpx.AsyncClient() as c:
         try:
@@ -184,7 +199,7 @@ async def match(resume: UploadFile = File(...)):
         raise HTTPException(400, "Upload a PDF resume.")
     raw = await resume.read(MAX_PDF_BYTES + 1)
     if len(raw) > MAX_PDF_BYTES:
-        raise HTTPException(413, "PDF exceeds 12 MB.")
+        raise HTTPException(413, "PDF exceeds 4 MB for this Vercel deployment.")
     try:
         from io import BytesIO
         text = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(raw)).pages)
