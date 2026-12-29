@@ -163,10 +163,18 @@ async def analyze_resume(text: str) -> dict[str, Any]:
         async with httpx.AsyncClient() as c:
             try:
                 r = await c.post("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": f"Bearer {hosted_key}", "Content-Type": "application/json", "HTTP-Referer": os.getenv("APP_URL", "https://jobfit.vercel.app"), "X-Title": "JobFit"}, json={"model": model, "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_schema", "json_schema": {"name": "resume_profile", "strict": True, "schema": schema}}, "max_tokens": 1200}, timeout=90)
-                r.raise_for_status()
+                if r.is_error:
+                    try:
+                        detail = r.json().get("error", {}).get("message", "")
+                    except (ValueError, AttributeError):
+                        detail = ""
+                    detail = re.sub(r"[\\r\\n]+", " ", str(detail))[:240]
+                    raise HTTPException(r.status_code, f"OpenRouter rejected the request ({r.status_code}): {detail or 'check API key, model availability, and quota'}")
                 return json.loads(r.json()["choices"][0]["message"]["content"])
+            except HTTPException:
+                raise
             except Exception as e:
-                raise HTTPException(503, f"Hosted model request failed ({type(e).__name__}); check OPENROUTER_MODEL and quota.")
+                raise HTTPException(503, f"Hosted model request failed ({type(e).__name__}); check network access and OpenRouter availability.")
     if os.getenv("VERCEL"):
         raise HTTPException(503, "Set OPENROUTER_API_KEY and OPENROUTER_MODEL in Vercel project environment variables.")
     url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/") + "/api/generate"
